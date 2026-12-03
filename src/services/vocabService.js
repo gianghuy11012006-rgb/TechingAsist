@@ -1,4 +1,10 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { chunkArray, sanitizeVocabItems } from '../lib/vocabUtils';
+
+const VOCAB_INSERT_BATCH_SIZE = 25;
+const ITEM_SELECT_COLUMNS =
+  'id, set_id, en_word, vi_meaning, emoji, part_of_speech, sort_order, created_at';
+const SET_SELECT_COLUMNS = 'id, title, topic, study_date, is_active, created_at';
 
 function assertSupabase() {
   if (!isSupabaseConfigured || !supabase) {
@@ -12,7 +18,7 @@ export async function getVocabItemsBySetId(setId) {
   assertSupabase();
   const { data, error } = await supabase
     .from('vocab_items')
-    .select('id, set_id, en_word, vi_meaning, emoji, part_of_speech, sort_order, created_at')
+    .select(ITEM_SELECT_COLUMNS)
     .eq('set_id', setId)
     .order('sort_order', { ascending: true });
 
@@ -28,7 +34,7 @@ export async function getActiveVocabSet() {
 
   let { data: activeSet, error: activeError } = await supabase
     .from('vocab_sets')
-    .select('id, title, topic, study_date, is_active, created_at')
+    .select(SET_SELECT_COLUMNS)
     .eq('is_active', true)
     .order('created_at', { ascending: false })
     .limit(1)
@@ -41,7 +47,7 @@ export async function getActiveVocabSet() {
   if (!activeSet) {
     const { data: latestSet, error: latestError } = await supabase
       .from('vocab_sets')
-      .select('id, title, topic, study_date, is_active, created_at')
+      .select(SET_SELECT_COLUMNS)
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -85,19 +91,46 @@ export async function getVocabSets() {
   }));
 }
 
+function isTransientNetworkError(error) {
+  const msg = String(error?.message || '').toLowerCase();
+  return (
+    msg.includes('load failed') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('network') ||
+    msg.includes('timeout')
+  );
+}
+
+async function insertVocabBatchWithRetry(batchRows) {
+  let lastError = null;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { data, error } = await supabase
+      .from('vocab_items')
+      .insert(batchRows)
+      .select(ITEM_SELECT_COLUMNS);
+
+    if (!error) {
+      return data ?? [];
+    }
+
+    lastError = error;
+    if (attempt === 0 && isTransientNetworkError(error)) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      continue;
+    }
+    break;
+  }
+
+  throw lastError;
+}
+
 export async function createAndActivateVocabSet({ title, topic, studyDate, items }) {
   assertSupabase();
 
-  const cleanTitle = title.trim();
+  const cleanTitle = String(title || '').trim();
   const cleanTopic = topic?.trim() || null;
-  const normalizedItems = items
-    .map((item) => ({
-      en_word: item.en_word?.trim() || '',
-      vi_meaning: item.vi_meaning?.trim() || '',
-      emoji: item.emoji?.trim() || '📘',
-      part_of_speech: item.part_of_speech?.trim() || null,
-    }))
-    .filter((item) => item.en_word && item.vi_meaning);
+  const normalizedItems = sanitizeVocabItems(items, { requireMeaning: true });
 
   if (!cleanTitle) {
     throw new Error('Vui lòng nhập tên bộ từ vựng.');
@@ -115,7 +148,7 @@ export async function createAndActivateVocabSet({ title, topic, studyDate, items
       study_date: studyDate || new Date().toISOString().slice(0, 10),
       is_active: false,
     })
-    .select('id, title, topic, study_date, is_active, created_at')
+    .select(SET_SELECT_COLUMNS)
     .single();
 
   if (setError) {
@@ -131,13 +164,22 @@ export async function createAndActivateVocabSet({ title, topic, studyDate, items
     sort_order: index,
   }));
 
-  const { data: insertedItems, error: itemsError } = await supabase
-    .from('vocab_items')
-    .insert(rowsToInsert)
-    .select('id, set_id, en_word, vi_meaning, emoji, part_of_speech, sort_order, created_at');
+  const batches = chunkArray(rowsToInsert, VOCAB_INSERT_BATCH_SIZE);
+  const insertedItems = [];
 
-  if (itemsError) {
-    throw new Error(`Không thể lưu danh sách từ vựng: ${itemsError.message}`);
+  for (let i = 0; i < batches.length; i += 1) {
+    try {
+      const batchInserted = await insertVocabBatchWithRetry(batches[i]);
+      insertedItems.push(...batchInserted);
+    } catch (itemsError) {
+      try {
+        await supabase.from('vocab_sets').delete().eq('id', createdSet.id);
+      } catch {
+      }
+      throw new Error(
+        `Không thể lưu danh sách từ vựng (lô ${i + 1}/${batches.length}): ${itemsError.message}`
+      );
+    }
   }
 
   const { error: rpcError } = await supabase.rpc('set_active_vocab_set', {
@@ -150,31 +192,43 @@ export async function createAndActivateVocabSet({ title, topic, studyDate, items
 
   return {
     set: { ...createdSet, is_active: true },
-    items: insertedItems ?? [],
+    items: insertedItems,
   };
 }
 
-export async function activateVocabSet(setId) {
+export async function activateVocabSet(setId, existingSet = null) {
   assertSupabase();
 
-  const { error: rpcError } = await supabase.rpc('set_active_vocab_set', {
-    target_set_id: setId,
-  });
+  const [rpcResult, itemsResult, setResult] = await Promise.all([
+    supabase.rpc('set_active_vocab_set', { target_set_id: setId }),
+    supabase
+      .from('vocab_items')
+      .select(ITEM_SELECT_COLUMNS)
+      .eq('set_id', setId)
+      .order('sort_order', { ascending: true }),
+    existingSet
+      ? Promise.resolve({ data: existingSet, error: null })
+      : supabase
+          .from('vocab_sets')
+          .select(SET_SELECT_COLUMNS)
+          .eq('id', setId)
+          .single(),
+  ]);
 
-  if (rpcError) {
-    throw new Error(`Không thể kích hoạt bộ từ: ${rpcError.message}`);
+  if (rpcResult.error) {
+    throw new Error(`Không thể kích hoạt bộ từ: ${rpcResult.error.message}`);
   }
 
-  const { data: activeSet, error: setError } = await supabase
-    .from('vocab_sets')
-    .select('id, title, topic, study_date, is_active, created_at')
-    .eq('id', setId)
-    .single();
-
-  if (setError) {
-    throw new Error(`Không thể tải thông tin bộ từ vừa chọn: ${setError.message}`);
+  if (setResult.error) {
+    throw new Error(`Không thể tải thông tin bộ từ vừa chọn: ${setResult.error.message}`);
   }
 
-  const items = await getVocabItemsBySetId(setId);
-  return { set: activeSet, items };
+  if (itemsResult.error) {
+    throw new Error(`Không thể tải danh sách từ vựng: ${itemsResult.error.message}`);
+  }
+
+  return {
+    set: { ...setResult.data, is_active: true },
+    items: itemsResult.data ?? [],
+  };
 }

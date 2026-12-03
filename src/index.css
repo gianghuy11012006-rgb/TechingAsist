@@ -720,12 +720,128 @@ select {
 
 .vocab-challenge-card,
 .summary-card,
-.rules-card {
+.rules-card,
+.saved-sets-card {
   padding: 20px;
   border-radius: var(--radius-lg);
   background: rgba(30, 41, 59, 0.92);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-card);
+}
+
+.input-detect-hint {
+  font-size: 0.82rem;
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 9px;
+  padding: 8px 11px;
+}
+
+.saved-sets-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.saved-sets-header h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 1rem;
+}
+
+.saved-sets-empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 20px 14px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-subtle);
+  background: rgba(15, 23, 42, 0.45);
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.saved-sets-empty p {
+  margin: 0;
+}
+
+.saved-sets-list {
+  display: grid;
+  gap: 10px;
+}
+
+.saved-set-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border-subtle);
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.saved-set-item:hover {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.saved-set-item.is-current {
+  border-color: rgba(56, 189, 248, 0.7);
+  background: rgba(15, 23, 42, 0.92);
+}
+
+.saved-set-info {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.saved-set-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.saved-set-title {
+  font-size: 0.94rem;
+  color: var(--text-main);
+  word-break: break-word;
+}
+
+.saved-set-active-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #082f49;
+  background: #38bdf8;
+}
+
+.saved-set-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.saved-set-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.12);
 }
 
 .freeplay-card h3 {
@@ -973,6 +1089,15 @@ select {
 
   .vocab-answer-form {
     flex-direction: column;
+  }
+
+  .saved-set-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .saved-set-item .btn {
+    width: 100%;
   }
 
   .hud-stats {

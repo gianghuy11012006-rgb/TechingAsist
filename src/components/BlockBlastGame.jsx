@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Award,
+  BookOpen,
   BookPlus,
+  Calendar,
   CheckCircle2,
   Flame,
   Gamepad2,
   HelpCircle,
-  History,
   Lightbulb,
   Lock,
+  Play,
   RotateCcw,
   SkipForward,
   Sparkles,
+  Tag,
   Trophy,
   Unlock,
 } from 'lucide-react';
@@ -206,10 +209,23 @@ function formatMaskedWord(word, revealedCount) {
     .join(' ');
 }
 
+function formatSetDate(studyDate, createdAt) {
+  const raw = studyDate || (createdAt ? createdAt.slice(0, 10) : '');
+  if (!raw) return '';
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+  if (match) {
+    return `${match[3]}/${match[2]}/${match[1]}`;
+  }
+  return raw;
+}
+
 export default function BlockBlastGame({
   vocabSet,
   items,
-  savedSets,
+  savedSets = [],
+  isLoadingSets = false,
+  setsError = '',
+  onRetryLoadSets,
   onSelectSavedSet,
   onNewGame,
   onOpenVocabModal,
@@ -247,6 +263,7 @@ export default function BlockBlastGame({
   const [aiFeedback, setAiFeedback] = useState('');
   const [isLoadingFeedback, setIsLoadingFeedback] = useState(false);
   const [setSelectError, setSetSelectError] = useState('');
+  const [loadingSetId, setLoadingSetId] = useState(null);
 
   const gridRef = useRef(null);
   const inputRef = useRef(null);
@@ -608,14 +625,16 @@ export default function BlockBlastGame({
     inputRef.current?.focus();
   }
 
-  async function handleSelectSaved(event) {
-    const selectedId = event.target.value;
-    if (!selectedId) return;
+  async function handleSelectSaved(selectedId) {
+    if (!selectedId || loadingSetId) return;
     setSetSelectError('');
+    setLoadingSetId(selectedId);
     try {
       await onSelectSavedSet(selectedId);
     } catch (error) {
       setSetSelectError(error.message);
+    } finally {
+      setLoadingSetId(null);
     }
   }
 
@@ -670,27 +689,6 @@ export default function BlockBlastGame({
             </div>
           )}
 
-          {savedSets.length > 0 && (
-            <label className="history-select-wrap" title="Chọn bộ từ đã lưu để luyện lại">
-              <History size={15} />
-              <select
-                className="history-select"
-                value={hasVocabMode && vocabSet?.id ? vocabSet.id : ''}
-                onChange={handleSelectSaved}
-                aria-label="Chọn bộ từ đã lưu"
-              >
-                <option value="" disabled>
-                  Bộ từ đã lưu...
-                </option>
-                {savedSets.map((set) => (
-                  <option key={set.id} value={set.id}>
-                    {set.title} ({set.item_count} từ)
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
           <button
             type="button"
             className="btn btn-ai btn-sm"
@@ -720,7 +718,7 @@ export default function BlockBlastGame({
 
       {setSelectError && <div className="alert alert-error">{setSelectError}</div>}
 
-      <div className={`game-main ${hasVocabMode || isEnded ? 'has-side-panel' : 'single-board'}`}>
+      <div className="game-main has-side-panel">
         <div className="board-column">
           <div className="board-wrapper">
             {bannerText && (
@@ -827,10 +825,9 @@ export default function BlockBlastGame({
           </div>
         </div>
 
-        {(hasVocabMode || isEnded) && (
-          <aside className="vocab-column">
-            {isEnded ? (
-              <div className="summary-card">
+        <aside className="vocab-column">
+          {isEnded ? (
+            <div className="summary-card">
                 <div className="summary-header">
                   <Award size={28} className="summary-icon" />
                   <div>
@@ -990,8 +987,114 @@ export default function BlockBlastGame({
                 </div>
               </div>
             ) : null}
-          </aside>
-        )}
+
+          <section className="saved-sets-card" aria-label="Bộ từ vựng đã lưu">
+            <div className="saved-sets-header">
+              <div>
+                <h3>
+                  <BookOpen size={17} />
+                  Bộ từ vựng đã lưu ({savedSets.length})
+                </h3>
+                <p className="panel-subtitle">
+                  Chọn bộ từ bất kỳ để xáo trộn và bắt đầu luyện ngay.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={onOpenVocabModal}
+              >
+                <BookPlus size={15} />
+                Thêm từ
+              </button>
+            </div>
+
+            {isLoadingSets && savedSets.length === 0 ? (
+              <div className="saved-sets-empty">
+                <p>Đang tải danh sách bộ từ...</p>
+              </div>
+            ) : setsError && savedSets.length === 0 ? (
+              <div className="saved-sets-empty">
+                <p>{setsError}</p>
+                {onRetryLoadSets && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={onRetryLoadSets}
+                  >
+                    <RotateCcw size={15} />
+                    Thử lại
+                  </button>
+                )}
+              </div>
+            ) : savedSets.length === 0 ? (
+              <div className="saved-sets-empty">
+                <p>Chưa có bộ từ vựng nào được lưu.</p>
+                <button
+                  type="button"
+                  className="btn btn-ai btn-sm"
+                  onClick={onOpenVocabModal}
+                >
+                  <BookPlus size={16} />
+                  Thêm từ
+                </button>
+              </div>
+            ) : (
+              <div className="saved-sets-list">
+                {savedSets.map((set) => {
+                  const isCurrentSet = hasVocabMode && vocabSet?.id === set.id;
+                  const isLoadingThis = loadingSetId === set.id;
+                  const formattedDate = formatSetDate(set.study_date, set.created_at);
+
+                  return (
+                    <div
+                      key={set.id}
+                      className={`saved-set-item ${isCurrentSet ? 'is-current' : ''}`}
+                    >
+                      <div className="saved-set-info">
+                        <div className="saved-set-title-row">
+                          <strong className="saved-set-title">{set.title}</strong>
+                          {isCurrentSet && (
+                            <span className="saved-set-active-badge">Đang luyện</span>
+                          )}
+                        </div>
+                        <div className="saved-set-meta">
+                          <span>{set.item_count} từ</span>
+                          {formattedDate && (
+                            <span className="saved-set-meta-chip">
+                              <Calendar size={12} />
+                              {formattedDate}
+                            </span>
+                          )}
+                          {set.topic && (
+                            <span className="saved-set-meta-chip">
+                              <Tag size={12} />
+                              {set.topic}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${isCurrentSet ? 'btn-ghost' : 'btn-primary'}`}
+                        disabled={Boolean(loadingSetId) || set.item_count === 0}
+                        onClick={() => handleSelectSaved(set.id)}
+                      >
+                        <Play size={14} />
+                        {isLoadingThis
+                          ? 'Đang nạp...'
+                          : isCurrentSet
+                            ? 'Chơi lại'
+                            : 'Luyện ngay'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </aside>
       </div>
 
       {dragState?.piece && (() => {

@@ -1,3 +1,5 @@
+import { chunkArray, extractUniqueWords, sanitizeVocabItems } from '../lib/vocabUtils';
+
 const DEFAULT_AI_BASE_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const DEFAULT_AI_MODEL = 'llama-3.3-70b-versatile';
 const GROQ_FALLBACK_MODELS = [
@@ -5,6 +7,8 @@ const GROQ_FALLBACK_MODELS = [
   'llama-3.1-8b-instant',
 ];
 const REQUEST_TIMEOUT_MS = 25000;
+const AI_CONVERT_BATCH_SIZE = 30;
+const AI_CONVERT_CONCURRENCY = 2;
 const MANUAL_FALLBACK_HINT =
   'Bạn vẫn có thể bấm "+ Thêm từ thủ công" để nhập hoặc chỉnh sửa từ trực tiếp trước khi lưu.';
 
@@ -28,22 +32,6 @@ function getAiConfig(overrideKey = '') {
   const model = (env.VITE_AI_MODEL || DEFAULT_AI_MODEL).trim();
 
   return { apiKey, endpoint, model };
-}
-
-function extractUniqueWords(rawText) {
-  const seen = new Set();
-  const words = [];
-
-  for (const part of String(rawText || '').split(/[\n,;]+/)) {
-    const cleaned = part.trim().replace(/\s+/g, ' ');
-    if (!cleaned) continue;
-    const dedupeKey = cleaned.toLowerCase();
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-    words.push(cleaned);
-  }
-
-  return words;
 }
 
 function parseJsonSafe(text) {
@@ -193,34 +181,11 @@ function extractItemsArray(parsed) {
   return null;
 }
 
-export async function convertVocabWithAI(rawText, { topic = '', apiKey = '' } = {}) {
-  const cleanedWords = extractUniqueWords(rawText);
-
-  if (cleanedWords.length === 0) {
-    throw new Error('Vui lòng nhập danh sách từ vựng trước khi chuyển đổi.');
-  }
-
-  const config = getAiConfig(apiKey);
-  if (!config.apiKey) {
-    throw new Error(
-      `Chưa cấu hình VITE_AI_API_KEY trong file .env. ${MANUAL_FALLBACK_HINT}`
-    );
-  }
-
-  const systemPrompt = [
-    'Bạn là trợ lý giáo viên tiếng Anh tiểu học & THCS.',
-    'Luôn trả về một JSON object thuần hợp lệ có đúng dạng {"items": [...]}, không kèm markdown hay giải thích.',
-    'Mỗi phần tử trong "items" phải có đúng 4 trường:',
-    '- "en_word": chuỗi từ/cụm từ tiếng Anh chuẩn chính tả.',
-    '- "vi_meaning": nghĩa tiếng Việt ngắn gọn, tự nhiên, dễ hiểu cho học sinh.',
-    '- "emoji": đúng 1 emoji minh họa phù hợp với nghĩa của từ.',
-    '- "part_of_speech": từ loại tiếng Anh ngắn gọn ("noun", "verb", "adj", "adv", "phrase", ...) hoặc null nếu không rõ.',
-  ].join('\n');
-
+async function convertWordsBatch(wordsBatch, { topic, config, systemPrompt }) {
   const userPrompt = [
     topic ? `Chủ đề bài học: "${topic}".` : '',
-    `Hãy chuyển đổi ${cleanedWords.length} mục từ vựng sau thành JSON:`,
-    cleanedWords.join('\n'),
+    `Hãy chuyển đổi ${wordsBatch.length} mục từ vựng sau thành JSON:`,
+    wordsBatch.join('\n'),
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -242,17 +207,47 @@ export async function convertVocabWithAI(rawText, { topic = '', apiKey = '' } = 
     );
   }
 
-  const normalized = rawList
-    .map((item) => {
-      const pos = String(item?.part_of_speech ?? '').trim();
-      return {
-        en_word: String(item?.en_word ?? '').trim(),
-        vi_meaning: String(item?.vi_meaning ?? '').trim(),
-        emoji: String(item?.emoji ?? '').trim() || '📘',
-        part_of_speech: pos || null,
-      };
-    })
-    .filter((item) => item.en_word.length > 0);
+  return rawList;
+}
+
+export async function convertVocabWithAI(rawText, { topic = '', apiKey = '' } = {}) {
+  const cleanedWords = extractUniqueWords(rawText);
+
+  if (cleanedWords.length === 0) {
+    throw new Error('Vui lòng nhập danh sách từ vựng hợp lệ trước khi chuyển đổi.');
+  }
+
+  const config = getAiConfig(apiKey);
+  if (!config.apiKey) {
+    throw new Error(
+      `Chưa cấu hình VITE_AI_API_KEY trong file .env. ${MANUAL_FALLBACK_HINT}`
+    );
+  }
+
+  const systemPrompt = [
+    'Bạn là trợ lý giáo viên tiếng Anh tiểu học & THCS.',
+    'Luôn trả về một JSON object thuần hợp lệ có đúng dạng {"items": [...]}, không kèm markdown hay giải thích.',
+    'Mỗi phần tử trong "items" phải có đúng 4 trường:',
+    '- "en_word": chuỗi từ/cụm từ tiếng Anh chuẩn chính tả.',
+    '- "vi_meaning": nghĩa tiếng Việt ngắn gọn, tự nhiên, dễ hiểu cho học sinh.',
+    '- "emoji": đúng 1 emoji minh họa phù hợp với nghĩa của từ.',
+    '- "part_of_speech": từ loại tiếng Anh ngắn gọn ("noun", "verb", "adj", "adv", "phrase", ...) hoặc null nếu không rõ.',
+  ].join('\n');
+
+  const batches = chunkArray(cleanedWords, AI_CONVERT_BATCH_SIZE);
+  const batchResults = new Array(batches.length);
+
+  for (let i = 0; i < batches.length; i += AI_CONVERT_CONCURRENCY) {
+    const slice = batches.slice(i, i + AI_CONVERT_CONCURRENCY);
+    const results = await Promise.all(
+      slice.map((batch) => convertWordsBatch(batch, { topic, config, systemPrompt }))
+    );
+    results.forEach((items, offset) => {
+      batchResults[i + offset] = items;
+    });
+  }
+
+  const normalized = sanitizeVocabItems(batchResults.flat());
 
   if (normalized.length === 0) {
     throw new Error(

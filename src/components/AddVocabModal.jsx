@@ -1,5 +1,6 @@
-import { Play, Plus, Sparkles, Trash2, X } from 'lucide-react';
-import { useState } from 'react';
+import { Filter, Play, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { extractUniqueWords, sanitizeVocabItems } from '../lib/vocabUtils';
 import { convertVocabWithAI } from '../services/aiService';
 
 function formatDefaultSetTitle() {
@@ -9,6 +10,48 @@ function formatDefaultSetTitle() {
   const year = now.getFullYear();
   return `Bộ từ ${day}/${month}/${year}`;
 }
+
+const VocabPreviewRow = memo(function VocabPreviewRow({
+  item,
+  onChangeField,
+  onRemove,
+}) {
+  return (
+    <div className="vocab-edit-row">
+      <input
+        type="text"
+        className="input-emoji"
+        value={item.emoji || ''}
+        onChange={(e) => onChangeField(item._uid, 'emoji', e.target.value)}
+        aria-label="Emoji"
+        title="Emoji"
+      />
+      <input
+        type="text"
+        className="input-en"
+        value={item.en_word || ''}
+        onChange={(e) => onChangeField(item._uid, 'en_word', e.target.value)}
+        placeholder="Từ tiếng Anh"
+      />
+      <input
+        type="text"
+        className="input-vi"
+        value={item.vi_meaning || ''}
+        onChange={(e) => onChangeField(item._uid, 'vi_meaning', e.target.value)}
+        placeholder="Nghĩa tiếng Việt"
+      />
+      <button
+        type="button"
+        className="btn-icon-danger"
+        onClick={() => onRemove(item._uid)}
+        aria-label="Xóa dòng"
+        title="Xóa dòng"
+      >
+        <Trash2 size={16} />
+      </button>
+    </div>
+  );
+});
 
 export default function AddVocabModal({
   isSaving,
@@ -21,11 +64,24 @@ export default function AddVocabModal({
   const [isConverting, setIsConverting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
+  const rowSeqRef = useRef(0);
+
+  const assignRowUid = useCallback((item) => {
+    if (item._uid) return item;
+    rowSeqRef.current += 1;
+    return { ...item, _uid: `row-${rowSeqRef.current}` };
+  }, []);
 
   const defaultTitle = formatDefaultSetTitle();
-  const validCount = previewItems.filter(
-    (item) => item.en_word?.trim() && item.vi_meaning?.trim()
-  ).length;
+
+  const detectedWords = useMemo(() => extractUniqueWords(rawInput), [rawInput]);
+
+  const cleanValidItems = useMemo(
+    () => sanitizeVocabItems(previewItems, { requireMeaning: true }),
+    [previewItems]
+  );
+
+  const validCount = cleanValidItems.length;
 
   async function handleConvertWithAI() {
     setErrorMessage('');
@@ -33,9 +89,10 @@ export default function AddVocabModal({
     setIsConverting(true);
     try {
       const items = await convertVocabWithAI(rawInput);
-      setPreviewItems(items);
+      const cleaned = sanitizeVocabItems(items).map(assignRowUid);
+      setPreviewItems(cleaned);
       setStatusMessage(
-        `Đã chuyển đổi ${items.length} từ vựng. Kiểm tra nhanh bên dưới rồi bấm "Lưu bộ từ & Bắt đầu luyện".`
+        `Đã chuyển đổi và làm sạch ${cleaned.length} từ vựng. Kiểm tra nhanh bên dưới rồi bấm "Lưu bộ từ & Bắt đầu luyện".`
       );
     } catch (error) {
       setErrorMessage(error.message);
@@ -44,38 +101,48 @@ export default function AddVocabModal({
     }
   }
 
-  function handleAddManualRow() {
+  const handleAddManualRow = useCallback(() => {
     setErrorMessage('');
     setPreviewItems((prev) => [
       ...prev,
-      { en_word: '', vi_meaning: '', emoji: '📘', part_of_speech: null },
+      assignRowUid({ en_word: '', vi_meaning: '', emoji: '📘', part_of_speech: null }),
     ]);
-  }
+  }, [assignRowUid]);
 
-  function handleUpdateItem(index, field, value) {
+  const handleChangeField = useCallback((uid, field, value) => {
     setPreviewItems((prev) =>
-      prev.map((item, i) => (i === index ? { ...item, [field]: value } : item))
+      prev.map((item) => (item._uid === uid ? { ...item, [field]: value } : item))
     );
-  }
+  }, []);
 
-  function handleRemoveItem(index) {
-    setPreviewItems((prev) => prev.filter((_, i) => i !== index));
-  }
+  const handleRemoveItem = useCallback((uid) => {
+    setPreviewItems((prev) => prev.filter((item) => item._uid !== uid));
+  }, []);
+
+  const handleCleanPreview = useCallback(() => {
+    setErrorMessage('');
+    const cleaned = sanitizeVocabItems(previewItems).map(assignRowUid);
+    const removedCount = previewItems.length - cleaned.length;
+    setPreviewItems(cleaned);
+    if (removedCount > 0) {
+      setStatusMessage(`Đã lọc bỏ ${removedCount} dòng trống, rác hoặc trùng lặp.`);
+    } else {
+      setStatusMessage('Danh sách xem trước đã sạch và không có từ trùng.');
+    }
+  }, [previewItems, assignRowUid]);
 
   async function handleSubmitSet() {
     setErrorMessage('');
-    const validItems = previewItems.filter(
-      (item) => item.en_word?.trim() && item.vi_meaning?.trim()
-    );
-    if (validItems.length === 0) {
-      setErrorMessage('Cần ít nhất 1 từ có đủ tiếng Anh và nghĩa tiếng Việt.');
+    const preparedItems = sanitizeVocabItems(previewItems, { requireMeaning: true });
+    if (preparedItems.length === 0) {
+      setErrorMessage('Cần ít nhất 1 từ hợp lệ có đủ tiếng Anh và nghĩa tiếng Việt.');
       return;
     }
 
     try {
       await onSaveAndStart({
         title: title.trim() || defaultTitle,
-        items: validItems,
+        items: preparedItems,
       });
     } catch (error) {
       setErrorMessage(error.message);
@@ -95,7 +162,7 @@ export default function AddVocabModal({
           <div>
             <h2>Tạo bộ từ vựng mới</h2>
             <p className="panel-subtitle">
-              Danh sách từ chỉ được lưu thành 1 bộ hoàn chỉnh lên Supabase khi bạn bấm Lưu.
+              Tự động lọc dòng trống, ký tự rác và từ trùng trước khi xem trước hoặc lưu theo lô.
             </p>
           </div>
           <button
@@ -135,15 +202,23 @@ export default function AddVocabModal({
                 />
               </label>
 
+              {rawInput.trim() && (
+                <div className="input-detect-hint">
+                  Nhận diện nhanh: <strong>{detectedWords.length}</strong> từ hợp lệ duy nhất (đã lọc khoảng trắng, rác &amp; trùng).
+                </div>
+              )}
+
               <div className="action-row">
                 <button
                   type="button"
                   className="btn btn-ai"
                   onClick={handleConvertWithAI}
-                  disabled={isConverting || !rawInput.trim()}
+                  disabled={isConverting || detectedWords.length === 0}
                 >
                   <Sparkles size={18} />
-                  {isConverting ? 'Đang chuyển đổi AI...' : 'Chuyển đổi bằng AI'}
+                  {isConverting
+                    ? `Đang chuyển đổi ${detectedWords.length} từ...`
+                    : 'Chuyển đổi bằng AI'}
                 </button>
 
                 <button
@@ -166,6 +241,16 @@ export default function AddVocabModal({
                   Kiểm tra nhanh emoji, từ tiếng Anh và nghĩa tiếng Việt trước khi lưu cả bộ.
                 </p>
               </div>
+              {previewItems.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={handleCleanPreview}
+                >
+                  <Filter size={15} />
+                  Lọc trùng &amp; rác
+                </button>
+              )}
             </div>
 
             {previewItems.length === 0 ? (
@@ -176,40 +261,13 @@ export default function AddVocabModal({
               </div>
             ) : (
               <div className="vocab-edit-list">
-                {previewItems.map((item, index) => (
-                  <div className="vocab-edit-row" key={`preview-${index}`}>
-                    <input
-                      type="text"
-                      className="input-emoji"
-                      value={item.emoji || ''}
-                      onChange={(e) => handleUpdateItem(index, 'emoji', e.target.value)}
-                      aria-label="Emoji"
-                      title="Emoji"
-                    />
-                    <input
-                      type="text"
-                      className="input-en"
-                      value={item.en_word || ''}
-                      onChange={(e) => handleUpdateItem(index, 'en_word', e.target.value)}
-                      placeholder="Từ tiếng Anh"
-                    />
-                    <input
-                      type="text"
-                      className="input-vi"
-                      value={item.vi_meaning || ''}
-                      onChange={(e) => handleUpdateItem(index, 'vi_meaning', e.target.value)}
-                      placeholder="Nghĩa tiếng Việt"
-                    />
-                    <button
-                      type="button"
-                      className="btn-icon-danger"
-                      onClick={() => handleRemoveItem(index)}
-                      aria-label="Xóa dòng"
-                      title="Xóa dòng"
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  </div>
+                {previewItems.map((item) => (
+                  <VocabPreviewRow
+                    key={item._uid}
+                    item={item}
+                    onChangeField={handleChangeField}
+                    onRemove={handleRemoveItem}
+                  />
                 ))}
               </div>
             )}
@@ -227,7 +285,7 @@ export default function AddVocabModal({
             onClick={handleSubmitSet}
           >
             <Play size={18} />
-            {isSaving ? 'Đang lưu bộ từ...' : 'Lưu bộ từ & Bắt đầu luyện'}
+            {isSaving ? `Đang lưu ${validCount} từ...` : 'Lưu bộ từ & Bắt đầu luyện'}
           </button>
         </div>
       </div>
